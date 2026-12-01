@@ -1,0 +1,43 @@
+[project]
+name = "cspm-api"
+version = "0.1.0"
+description = "Backend API and scan worker for the CSPM platform"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "argon2-cffi>=23.1",
+    "boto3>=1.40",
+    "email-validator>=2.2",
+    "fastapi>=0.115",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.6",
+    "pyjwt>=2.10",
+    "sqlalchemy>=2.0.36",
+    "uvicorn>=0.32",
+]
+
+[dependency-groups]
+dev = [
+    "alembic>=1.14",
+    "httpx>=0.27",
+    "moto[ec2,s3,rds,iam,sts,cloudtrail,organizations]>=5.1",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "RUF"]
+ignore = ["B008", "E501", "RUF012", "RUF001"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
