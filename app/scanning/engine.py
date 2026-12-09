@@ -24,6 +24,7 @@ from app.models import (
     PostureSnapshot,
     ScanRun,
 )
+from app.scanning.progress import NullReporter, ProgressReporter
 from app.scanning.rules import RULES, RULES_BY_ID
 from app.scanning.types import (
     EXPOSURE_RANK,
@@ -55,21 +56,29 @@ class Job:
     worker: str
 
 
-def evaluate(discovery: Discovery) -> list[tuple[DiscoveredAsset, Rule, Result]]:
+def evaluate(
+    discovery: Discovery, reporter: ProgressReporter | None = None
+) -> list[tuple[DiscoveredAsset, Rule, Result]]:
+    reporter = reporter or NullReporter()
+    pairs = [(rule, asset) for rule in RULES for asset in discovery.of_type(rule.resource_type)]
+    reporter.update(
+        force=True, phase="evaluating", checksDone=0, checksTotal=len(pairs), findings=0
+    )
     results = []
-    for rule in RULES:
-        for asset in discovery.of_type(rule.resource_type):
-            try:
-                result = rule.evaluate(asset, discovery)
-            except Exception as e:  # a bug in one rule must not count as a pass
-                log.error("Rule %s failed: %s", rule.id, type(e).__name__)
-                result = Result(
-                    "unknown",
-                    "This check couldn't be completed.",
-                    exposure="unknown",
-                    controls=dict.fromkeys(rule.controls, "unknown"),
-                )
-            results.append((asset, rule, result))
+    for rule, asset in pairs:
+        try:
+            result = rule.evaluate(asset, discovery)
+        except Exception as e:  # a bug in one rule must not count as a pass
+            log.error("Rule %s failed: %s", rule.id, type(e).__name__)
+            result = Result(
+                "unknown",
+                "This check couldn't be completed.",
+                exposure="unknown",
+                controls=dict.fromkeys(rule.controls, "unknown"),
+            )
+        results.append((asset, rule, result))
+        reporter.update(add={"checksDone": 1, "findings": int(result.status == "fail")})
+    reporter.update(force=True, phase="saving")
     return results
 
 
@@ -166,6 +175,7 @@ def _save_assets(
         ids[found.key] = asset.id
 
     scopes = {(s.resource_type, s.region): s.complete for s in discovery.scopes}
+    # Asset ID -> its new lifecycle: deleted or not_visible
     gone: dict[UUID, str] = {}
     for key, asset in existing.items():
         if key in ids or asset.lifecycle != "active":
@@ -175,11 +185,7 @@ def _save_assets(
             continue  # it may still exist: the listing failed part-way
         asset.lifecycle = "deleted" if complete else "not_visible"
         asset.lifecycle_changed_at = now
-        gone[asset.id] = (
-            "The resource was deleted."
-            if complete
-            else "This region is no longer scanned. The problem may still be there."
-        )
+        gone[asset.id] = asset.lifecycle
     db.flush()
     return ids, gone
 
@@ -298,15 +304,14 @@ def _save_findings(
             )
         )
 
-    def resolve(finding: Finding, note: str, fixed: bool) -> None:
+    def resolve(finding: Finding, note: str, how: str) -> None:
+        """how: resolved_by_scan (the problem is gone, so it was fixed),
+        resource_removed (the resource itself is gone), or status_changed
+        (closed without proof either way)."""
         was_open = finding.status in OPEN_STATUSES
         finding.status, finding.resolved_at = "resolved", now
-        if fixed:
-            event(finding, "resolved_by_scan", "resolved", note)
-        else:
-            # Not "resolved_by_scan": the UI shows that as a confirmed fix
-            event(finding, "status_changed", "resolved", note)
-        if fixed and was_open and finding.severity in ALERT_SEVERITIES:
+        event(finding, how, "resolved", note)
+        if how != "status_changed" and was_open and finding.severity in ALERT_SEVERITIES:
             add_alert(
                 db,
                 job,
@@ -323,7 +328,7 @@ def _save_findings(
             continue  # no evidence either way, so leave the finding alone
         if result.status != "fail":
             if finding and finding.status != "resolved":
-                resolve(finding, result.reason, fixed=True)
+                resolve(finding, result.reason, "resolved_by_scan")
             continue
 
         values = {
@@ -376,10 +381,16 @@ def _save_findings(
         if finding.status == "resolved":
             continue
         if finding.asset_id in gone:
-            note = gone[finding.asset_id]
-            resolve(finding, note, fixed=note == "The resource was deleted.")
+            if gone[finding.asset_id] == "deleted":
+                resolve(finding, "The resource was deleted.", "resource_removed")
+            else:
+                resolve(
+                    finding,
+                    "This region is no longer scanned. The problem may still be there.",
+                    "status_changed",
+                )
         elif finding.rule_id not in RULES_BY_ID:
-            resolve(finding, "This check was retired.", fixed=False)
+            resolve(finding, "This check was retired.", "status_changed")
 
     urgent = [f for f in to_alert if f.severity in ALERT_SEVERITIES]
     if len(urgent) > MAX_FINDING_ALERTS:
@@ -417,9 +428,11 @@ def save_snapshot(db: Session, tenant_id: UUID) -> None:
     )
 
 
-def save_scan(engine: Engine, job: Job, discovery: Discovery) -> str:
+def save_scan(
+    engine: Engine, job: Job, discovery: Discovery, reporter: ProgressReporter | None = None
+) -> str:
     """Save everything, or nothing. Returns the scan's final status."""
-    evaluated = evaluate(discovery)
+    evaluated = evaluate(discovery, reporter)
     by_asset: dict[tuple[str, str, str], list[Result]] = {}
     for asset, _, result in evaluated:
         by_asset.setdefault(asset.key, []).append(result)

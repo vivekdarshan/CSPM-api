@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select, update
@@ -29,6 +29,7 @@ from app.core.schemas import (
     PageParams,
 )
 from app.models import Alert, Asset, AwsConnectionSetup, CloudAccount, Finding, ScanRun
+from app.scanning.progress import percent
 
 router = APIRouter(tags=["Cloud accounts"])
 
@@ -123,6 +124,23 @@ class ConnectAwsAccountResult(ConnectionTestResult):
     account: CloudAccountOut | None = None
 
 
+class ScanProgress(ApiModel):
+    """Estimated from finished steps, not from time. Counts are null until known."""
+
+    phase: Literal["queued", "connecting", "discovering", "evaluating", "saving", "finished"]
+    percent: int = Field(ge=0, le=100)
+    scopes_done: int | None = Field(description="Service and region lists read")
+    scopes_total: int | None
+    resources_discovered: int | None
+    checks_evaluated: int | None
+    checks_total: int | None
+    findings_detected: int | None = Field(description="Checks that failed in this scan")
+    updated_at: datetime | None
+    stalled: bool = Field(
+        description="The worker stopped reporting. Another one resumes it when its lease ends."
+    )
+
+
 class ScanRunOut(ApiModel):
     id: UUID
     account_id: UUID
@@ -133,6 +151,7 @@ class ScanRunOut(ApiModel):
     assets_scanned: int | None
     findings_found: int | None
     error: str | None
+    progress: ScanProgress
 
 
 def _accounts_query():
@@ -185,6 +204,34 @@ def _load_account(ctx: RequestContext, account_id: UUID) -> CloudAccountOut:
     return _account_out(*row)
 
 
+def _progress(run: ScanRun) -> ScanProgress:
+    state = dict(run.progress or {})
+    finished = run.status not in ("queued", "running")
+    if run.status == "queued":
+        state = {"phase": "queued"}
+    elif finished:
+        state["phase"] = "finished"
+        if run.assets_scanned is not None:
+            state["resources"] = run.assets_scanned
+    stalled = (
+        run.status == "running"
+        and run.lease_expires_at is not None
+        and run.lease_expires_at < datetime.now(UTC)
+    )
+    return ScanProgress(
+        phase=state.get("phase", "connecting"),
+        percent=100 if finished else percent(state),
+        scopes_done=state.get("scopesDone"),
+        scopes_total=state.get("scopesTotal"),
+        resources_discovered=state.get("resources"),
+        checks_evaluated=state.get("checksDone"),
+        checks_total=state.get("checksTotal"),
+        findings_detected=state.get("findings"),
+        updated_at=run.progress_updated_at,
+        stalled=stalled,
+    )
+
+
 def _scan_out(run: ScanRun) -> ScanRunOut:
     return ScanRunOut(
         id=run.id,
@@ -196,6 +243,7 @@ def _scan_out(run: ScanRun) -> ScanRunOut:
         assets_scanned=run.assets_scanned,
         findings_found=run.findings_found,
         error=run.error,
+        progress=_progress(run),
     )
 
 
@@ -524,6 +572,34 @@ def start_account_scan(account_id: UUID, ctx: CanScan) -> ScanRunOut:
         raise ApiError(409, "not_connected", "Fix the account's connection before scanning it.")
     run = _queue_scan(ctx, account_id)
     ctx.db.commit()
+    return _scan_out(run)
+
+
+@router.get("/scans")
+def list_scans(
+    ctx: CanRead,
+    page: Annotated[PageParams, Depends()],
+    active: Annotated[bool, Query(description="Only queued and running scans")] = False,
+) -> Page[ScanRunOut]:
+    """Scans across every account, newest first. Poll this for progress."""
+    query = select(ScanRun)
+    if active:
+        query = query.where(ScanRun.status.in_(("queued", "running")))
+    total = ctx.db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = ctx.db.scalars(
+        query.order_by(ScanRun.queued_at.desc(), ScanRun.id).limit(page.limit).offset(page.offset)
+    )
+    return Page(
+        items=[_scan_out(r) for r in rows], total=total, limit=page.limit, offset=page.offset
+    )
+
+
+@router.get("/scans/{scan_id}")
+def get_scan(scan_id: UUID, ctx: CanRead) -> ScanRunOut:
+    """The job-status API: a scan's state and live progress."""
+    run = ctx.db.get(ScanRun, scan_id)
+    if run is None:
+        raise not_found("Scan")
     return _scan_out(run)
 
 

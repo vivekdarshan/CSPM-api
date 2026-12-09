@@ -2212,6 +2212,119 @@
       }
     },
     "/api/v1/scans": {
+      "get": {
+        "tags": [
+          "Cloud accounts"
+        ],
+        "summary": "List Scans",
+        "description": "Scans across every account, newest first. Poll this for progress.",
+        "operationId": "list_scans",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only queued and running scans",
+              "default": false,
+              "title": "Active"
+            },
+            "description": "Only queued and running scans"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ScanRunOut_"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for your role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "Cloud accounts"
@@ -2219,16 +2332,21 @@
         "summary": "Start All Scans",
         "description": "Queue a scan of every connected account.",
         "operationId": "start_all_scans",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "responses": {
           "202": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ScanRunOut"
                   },
-                  "type": "array",
                   "title": "Response Start All Scans"
                 }
               }
@@ -2284,12 +2402,96 @@
               }
             }
           }
-        },
+        }
+      }
+    },
+    "/api/v1/scans/{scan_id}": {
+      "get": {
+        "tags": [
+          "Cloud accounts"
+        ],
+        "summary": "Get Scan",
+        "description": "The job-status API: a scan's state and live progress.",
+        "operationId": "get_scan",
         "security": [
           {
             "HTTPBearer": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "scan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Scan Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanRunOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for your role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/dashboard/summary": {
@@ -4516,7 +4718,8 @@
             "enum": [
               "detected",
               "status_changed",
-              "resolved_by_scan"
+              "resolved_by_scan",
+              "resource_removed"
             ],
             "title": "Type"
           },
@@ -5574,6 +5777,128 @@
         ],
         "title": "RoleOut"
       },
+      "ScanProgress": {
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "connecting",
+              "discovering",
+              "evaluating",
+              "saving",
+              "finished"
+            ],
+            "title": "Phase"
+          },
+          "percent": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Percent"
+          },
+          "scopesDone": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopesdone",
+            "description": "Service and region lists read"
+          },
+          "scopesTotal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopestotal"
+          },
+          "resourcesDiscovered": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resourcesdiscovered"
+          },
+          "checksEvaluated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checksevaluated"
+          },
+          "checksTotal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkstotal"
+          },
+          "findingsDetected": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findingsdetected",
+            "description": "Checks that failed in this scan"
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedat"
+          },
+          "stalled": {
+            "type": "boolean",
+            "title": "Stalled",
+            "description": "The worker stopped reporting. Another one resumes it when its lease ends."
+          }
+        },
+        "type": "object",
+        "required": [
+          "phase",
+          "percent",
+          "scopesDone",
+          "scopesTotal",
+          "resourcesDiscovered",
+          "checksEvaluated",
+          "checksTotal",
+          "findingsDetected",
+          "updatedAt",
+          "stalled"
+        ],
+        "title": "ScanProgress",
+        "description": "Estimated from finished steps, not from time. Counts are null until known."
+      },
       "ScanRunOut": {
         "properties": {
           "id": {
@@ -5655,6 +5980,9 @@
               }
             ],
             "title": "Error"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ScanProgress"
           }
         },
         "type": "object",
@@ -5667,7 +5995,8 @@
           "finishedAt",
           "assetsScanned",
           "findingsFound",
-          "error"
+          "error",
+          "progress"
         ],
         "title": "ScanRunOut"
       },

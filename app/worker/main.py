@@ -31,6 +31,7 @@ from app.core.db import tenant_transaction, worker_engine
 from app.models import CloudAccount, ScanRun
 from app.scanning.discovery import discover
 from app.scanning.engine import Job, LeaseLost, add_alert, lock_job, save_scan
+from app.scanning.progress import ProgressReporter
 
 log = logging.getLogger("cspm.worker")
 
@@ -85,6 +86,24 @@ def _heartbeat(engine: Engine, job: Job, done: threading.Event) -> None:
             log.warning("Couldn't extend the lease on %s: %s", job.scan_id, type(e).__name__)
 
 
+def _save_progress(engine: Engine, job: Job, state: dict) -> None:
+    """Only while this worker still owns the scan. Never stops the scan."""
+    try:
+        with tenant_transaction(engine, job.tenant_id) as db:
+            db.execute(
+                update(ScanRun.__table__)
+                .where(
+                    ScanRun.id == job.scan_id,
+                    ScanRun.status == "running",
+                    ScanRun.locked_by == job.worker,
+                    ScanRun.attempts == job.attempt,
+                )
+                .values(progress=state, progress_updated_at=datetime.now(UTC))
+            )
+    except SQLAlchemyError as e:
+        log.warning("Couldn't save progress for %s: %s", job.scan_id, type(e).__name__)
+
+
 def _fail(engine: Engine, job: Job, message: str, *, connection_lost: bool = False) -> None:
     with tenant_transaction(engine, job.tenant_id) as db:
         run, account = lock_job(db, job)
@@ -108,6 +127,9 @@ def _fail(engine: Engine, job: Job, message: str, *, connection_lost: bool = Fal
 
 
 def _scan(engine: Engine, job: Job) -> str:
+    reporter = ProgressReporter(lambda state: _save_progress(engine, job, state))
+    # A retried scan starts again, so clear what the last attempt reported
+    reporter.update(force=True, phase="connecting")
     with tenant_transaction(engine, job.tenant_id) as db:
         account = db.get(CloudAccount, job.account_id)
         if account is None:
@@ -140,7 +162,8 @@ def _scan(engine: Engine, job: Job) -> str:
         regions = [r for r in account.regions if r in enabled]
         if not regions:
             raise NoRegions
-    return save_scan(engine, job, discover(session, account.provider_account_id, regions))
+    found = discover(session, account.provider_account_id, regions, reporter)
+    return save_scan(engine, job, found, reporter)
 
 
 def run_job(engine: Engine, job: Job) -> None:

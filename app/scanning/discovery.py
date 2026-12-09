@@ -2,10 +2,11 @@
 
 import logging
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from app.aws.sessions import AWS_ERRORS, AwsSession, error_code
 from app.scanning.collectors import ec2, other, s3
+from app.scanning.progress import NullReporter, ProgressReporter
 from app.scanning.types import (
     ACCOUNT,
     BUCKET,
@@ -61,7 +62,13 @@ def _collect(
     return ScopeResult(resource_type, region, complete=False, error=error), found
 
 
-def discover(session: AwsSession, account_id: str, regions: list[str]) -> Discovery:
+def discover(
+    session: AwsSession,
+    account_id: str,
+    regions: list[str],
+    reporter: ProgressReporter | None = None,
+) -> Discovery:
+    reporter = reporter or NullReporter()
     jobs: list[tuple[str, str, Collector]] = [
         (resource_type, "global", lambda f=function: f(session, account_id))
         for resource_type, function in GLOBAL.items()
@@ -73,9 +80,19 @@ def discover(session: AwsSession, account_id: str, regions: list[str]) -> Discov
         for region in regions
     )
 
-    result = Discovery(regions=regions)
+    reporter.update(
+        force=True, phase="discovering", scopesDone=0, scopesTotal=len(jobs), resources=0
+    )
+    done: list[tuple[ScopeResult, list[DiscoveredAsset]] | None] = [None] * len(jobs)
     with ThreadPoolExecutor(MAX_THREADS) as pool:
-        for scope, assets in pool.map(lambda job: _collect(*job), jobs):
-            result.scopes.append(scope)
-            result.assets.extend(assets)
+        futures = {pool.submit(_collect, *job): index for index, job in enumerate(jobs)}
+        for future in as_completed(futures):
+            done[futures[future]] = scope_and_assets = future.result()
+            reporter.update(add={"scopesDone": 1, "resources": len(scope_and_assets[1])})
+
+    # Same order every time, whichever thread finished first
+    result = Discovery(regions=regions)
+    for scope, assets in filter(None, done):
+        result.scopes.append(scope)
+        result.assets.extend(assets)
     return result

@@ -20,6 +20,7 @@ class Base(DeclarativeBase):
         datetime: DateTime(timezone=True),
         list[str]: ARRAY(Text),
         dict[str, Any]: JSONB,
+        dict[str, Any] | None: JSONB,
         list[dict[str, Any]]: JSONB,
     }
 
@@ -145,6 +146,8 @@ class ScanRun(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     locked_by: Mapped[str | None]
     lease_expires_at: Mapped[datetime | None]
+    progress: Mapped[dict[str, Any] | None]
+    progress_updated_at: Mapped[datetime | None]
 
 
 class DiscoveryScope(Base):

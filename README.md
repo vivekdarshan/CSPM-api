@@ -84,6 +84,25 @@ Discovery covers EC2 (instances, security groups and EBS volumes), S3, RDS, IAM 
 | A setting can't be read                          | The check is `unknown`: it never passes or resolves a finding       |
 | Anything couldn't be read                        | The scan is `partial`                                               |
 
+### Scan progress (job-status API)
+
+| Endpoint                     | Returns                                          |
+| ---------------------------- | ------------------------------------------------ |
+| `GET /api/v1/scans/{id}`     | One scan's status and live progress              |
+| `GET /api/v1/scans?active=true` | Queued and running scans in every account     |
+
+The frontend polls these every 2 seconds while a scan runs, and every 15 seconds otherwise. `progress` contains:
+
+- the phase: `queued`, `connecting`, `discovering`, `evaluating`, `saving` or `finished`
+- service and region lists read
+- resources discovered
+- checks evaluated
+- failed checks so far
+
+The percentage comes from finished steps, not from time. The worker saves progress at most once a second, and only while it holds the scan's lease. `stalled` means the worker stopped reporting. Another worker resumes the scan when its lease runs out.
+
+WebSockets or server-sent events can replace the polling later without changing the progress data.
+
 `last_discovery_at` only changes when every list is complete. `discovery_scopes` keeps the last success for each resource type and region.
 
 ## The 10 checks
