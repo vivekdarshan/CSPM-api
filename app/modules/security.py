@@ -278,7 +278,8 @@ class FindingRisk(ApiModel):
 class FindingEventOut(ApiModel):
     at: datetime
     by: str
-    type: Literal["detected", "status_changed", "resolved_by_scan"]
+    # resolved_by_scan: the problem is gone. resource_removed: the resource is.
+    type: Literal["detected", "status_changed", "resolved_by_scan", "resource_removed"]
     status: FindingStatus | None
     reason: SuppressionReason | None
     note: str | None

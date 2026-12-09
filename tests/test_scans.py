@@ -158,7 +158,7 @@ def _run_worker(owner, monkeypatch, session=None, error=None, found=None):
     monkeypatch.setattr(worker, "enabled_regions", lambda _: [REGION, "eu-west-1"])
     scanned = []
 
-    def fake_discover(_session, _account, regions):
+    def fake_discover(_session, _account, regions, _reporter=None):
         scanned.append(regions)
         return found or discovery(OPEN_GROUP)
 
@@ -225,7 +225,8 @@ def test_a_deleted_assets_findings_are_resolved(env):
     run()
     finding = findings(owner)[0]
     assert finding["status"] == "resolved"
-    assert finding["history"][-1]["type"] == "resolved_by_scan"
+    # Deleted, which isn't the same as fixed
+    assert finding["history"][-1]["type"] == "resource_removed"
 
 
 def test_leaving_out_a_region_does_not_claim_anything_was_fixed(env):

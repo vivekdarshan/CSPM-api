@@ -188,6 +188,8 @@ MATRIX = [
     ("GET", "/compliance", None, EVERYONE),
     ("GET", "/alerts", None, EVERYONE),
     ("GET", "/remediations", None, EVERYONE),
+    ("GET", "/scans", None, EVERYONE),
+    ("GET", "/scans/{id}", None, EVERYONE),
     ("POST", "/alerts/read", {"ids": "all"}, EVERYONE),
     ("POST", "/scans", None, STAFF),
     ("POST", "/cloud-accounts/{id}/scans", None, STAFF),
